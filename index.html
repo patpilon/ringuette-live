@@ -41,6 +41,8 @@
   .plus { background: var(--c, #1E88E5); color: var(--on, #fff); border-radius: 14px; height: 76px; font-size: 40px; font-weight: 800;
     text-shadow: 0 1px 2px rgba(0,0,0,.4); }
   .plus:active, .minus:active, .seg button:active, .ctl:active { transform: scale(.97); }
+  .ours { background: var(--card2); border-radius: 10px; height: 34px; font-size: 14px; color: var(--muted); margin: 0 0 8px; width: 100%; }
+  .ours.on { background: var(--c, #1E88E5); color: var(--on, #fff); font-weight: 700; }
   .minus { background: var(--card2); border-radius: 12px; height: 44px; font-size: 24px; color: var(--muted); }
   .swatches { display: flex; flex-wrap: wrap; gap: 6px; }
   .swatches button { width: 26px; height: 26px; border-radius: 50%; border: 2px solid transparent; box-shadow: inset 0 0 0 1px rgba(255,255,255,.25); }
@@ -118,6 +120,7 @@
     <section class="card team" id="homeCard">
       <input id="homeName" maxlength="16" autocomplete="off" aria-label="Nom de l'équipe locale">
       <div class="swatches" id="homeSw"></div>
+      <button class="ours" id="homeOurs" aria-label="Notre équipe">☆ Notre équipe</button>
       <div class="score" id="homeScore">0</div>
       <button class="plus" id="homePlus" aria-label="But équipe locale">+1</button>
       <button class="minus" id="homeMinus" aria-label="Retirer un but">−</button>
@@ -125,6 +128,7 @@
     <section class="card team" id="awayCard">
       <input id="awayName" maxlength="16" autocomplete="off" aria-label="Nom de l'équipe visiteuse">
       <div class="swatches" id="awaySw"></div>
+      <button class="ours" id="awayOurs" aria-label="Notre équipe">☆ Notre équipe</button>
       <div class="score" id="awayScore">0</div>
       <button class="plus" id="awayPlus" aria-label="But équipe visiteuse">+1</button>
       <button class="minus" id="awayMinus" aria-label="Retirer un but">−</button>
@@ -231,6 +235,7 @@
           </div>
           <div class="toggle"><span>Zoom automatique à la calibration (toute la glace)</span><label class="switch"><input type="checkbox" data-set="armZoomAuto"><span></span></label></div>
           <div class="toggle"><span>Suivi continu guidé par l'IA (sur le téléphone)</span><label class="switch"><input type="checkbox" data-set="armAi"><span></span></label></div>
+          <div class="toggle"><span>Équipes séparées (échauffement, fin) : filmer notre équipe ★</span><label class="switch"><input type="checkbox" data-set="armTeam"><span></span></label></div>
           <p class="label">Suivi continu : zoom dans les zones (toute la zone quand le jeu y est)</p>
           <div class="seg seg3" id="rZones">
             <button data-zones="red">Ligne rouge</button>
@@ -355,7 +360,7 @@
   let sendTimer = null, sending = false, again = false;
   function snapshot() {
     return {
-      v: 1, src: SRC, ts: Date.now(), show: s.show, period: s.period, screen: s.screen || "",
+      v: 1, src: SRC, ts: Date.now(), show: s.show, period: s.period, screen: s.screen || "", ours: s.ours || "",
       home: { ...s.home }, away: { ...s.away },
       clock: { enabled: s.clock.enabled, running: s.clock.running, remainingMs: Math.round(remaining()) },
     };
@@ -401,6 +406,7 @@
     s.period = o.period || s.period;
     s.show = o.show !== false;
     s.screen = o.screen || "";
+    if (o.ours !== undefined) s.ours = o.ours || "";
     const c = o.clock || {};
     s.clock.enabled = !!c.enabled;
     const lag = Math.max(0, Date.now() - (o.ts || Date.now()));
@@ -461,6 +467,8 @@
       $(side + "Card").style.setProperty("--on", light(t.color) ? "#111" : "#fff");
       if (document.activeElement !== $(side + "Name")) $(side + "Name").value = t.name;
       $(side + "Score").textContent = t.score;
+      $(side + "Ours").classList.toggle("on", s.ours === side);
+      $(side + "Ours").textContent = s.ours === side ? "★ Notre équipe" : "☆ Notre équipe";
       [...$(side + "Sw").children].forEach((b, i) => b.classList.toggle("on", COLORS[i] === t.color));
       $(side === "home" ? "bugHc" : "bugAc").style.background = t.color;
       $(side === "home" ? "bugHn" : "bugAn").textContent = t.name;
@@ -498,6 +506,8 @@
     swatches(side);
     $(side + "Plus").onclick = () => goal(side, 1);
     $(side + "Minus").onclick = () => goal(side, -1);
+    // Notre équipe : le bras la filme quand les équipes sont séparées (échauffement, fin, entre les périodes)
+    $(side + "Ours").onclick = () => { s.ours = s.ours === side ? "" : side; render(); queueSend(); };
     $(side + "Name").oninput = (e) => { s[side].name = e.target.value.trim() || (side === "home" ? "Locaux" : "Visiteurs"); render(); queueSend(800); };
   });
   periods();
