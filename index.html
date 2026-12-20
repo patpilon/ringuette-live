@@ -319,6 +319,11 @@
 (() => {
   "use strict";
   const SERVER = "https://ntfy.sh";
+  // Depuis décembre 2026, ntfy.sh refuse les envois faits par une page web d'un autre site (403
+  // « blocked ») : le pointage et les commandes passent par notre relais Cloudflare (relais/worker.js),
+  // qui garde les messages (l'app v0.19.10+ y écoute). L'état de la caméra (-etat) se lit sur ntfy.sh.
+  const RELAY = "https://ringuette-relais.calophoto-proxy.workers.dev";
+  const POST_URL = RELAY.startsWith("https://") ? RELAY : SERVER;
   const COLORS = ["#1E88E5", "#E53935", "#43A047", "#FDD835", "#FB8C00", "#8E24AA", "#212121", "#FAFAFA"];
   const PERIODS = ["1re", "2e", "3e", "4e", "Prol.", "Fin"];
   const SCREENS = [["", "🎥 Jeu"], ["pre", "Avant-match"], ["break", "Entracte"], ["end", "Fin"]];
@@ -376,15 +381,10 @@
     sending = true;
     const body = JSON.stringify(snapshot());
     try {
-      let res;
-      try {
-        res = await fetch(SERVER + "/" + topic, { method: "POST", body });
-      } catch (e) {
-        // Si le navigateur bloque la réponse (CORS), le message part quand même
-        await fetch(SERVER + "/" + topic, { method: "POST", body, mode: "no-cors" });
-        res = { ok: true };
-      }
+      // Plus de repli « no-cors » : il ne dit jamais si le message est passé (« ✓ Envoyé » trompeur).
+      const res = await fetch(POST_URL + "/" + topic, { method: "POST", body, signal: AbortSignal.timeout(20000) });
       if (res.status === 429) { net("Trop rapide — réessai…", "warn"); setTimeout(send, 5000); }
+      else if (res.status === 403) { net("Refusé par le serveur (403) — réessai…", "err"); setTimeout(send, 10000); }
       else if (!res.ok) { net("Erreur " + res.status + " — réessai…", "err"); setTimeout(send, 3000); }
       else net("✓ Envoyé", "ok");
     } catch (e) {
@@ -417,14 +417,14 @@
   }
   async function loadLatest() {
     try {
-      const r = await fetch(SERVER + "/" + topic + "/json?poll=1&since=latest");
+      const r = await fetch(POST_URL + "/" + topic + "/json?poll=1&since=latest");
       const lines = (await r.text()).trim().split("\n").filter(Boolean);
       const last = lines.length ? JSON.parse(lines[lines.length - 1]) : null;
       if (last && last.message) applyRemote(last.message);
       net("Relié", "ok");
     } catch { net("Relié (lecture limitée)", "warn"); }
     try {
-      const es = new EventSource(SERVER + "/" + topic + "/sse");
+      const es = new EventSource(POST_URL + "/" + topic + "/sse");
       es.onmessage = (ev) => { try { const m = JSON.parse(ev.data); if (m.event === "message") applyRemote(m.message); } catch {} };
     } catch {}
   }
@@ -572,9 +572,12 @@
     o.v = 1; o.src = SRC; o.ts = Date.now();
     const body = JSON.stringify(o);
     rAskedAt = Date.now();
-    fetch(SERVER + "/" + CMD, { method: "POST", body })
-      .then((r) => { if (r.status === 429) $("rNote").textContent = "Trop de messages aujourd'hui (limite de ntfy.sh) : réessaie plus tard."; })
-      .catch(() => fetch(SERVER + "/" + CMD, { method: "POST", body, mode: "no-cors" }).catch(() => { $("rNote").textContent = "Hors ligne : commande non envoyée."; }));
+    fetch(POST_URL + "/" + CMD, { method: "POST", body, signal: AbortSignal.timeout(20000) })
+      .then((r) => {
+        if (r.status === 429) $("rNote").textContent = "Trop de messages aujourd'hui (limite de ntfy.sh) : réessaie plus tard.";
+        else if (!r.ok) $("rNote").textContent = "Commande refusée par le serveur (erreur " + r.status + ").";
+      })
+      .catch(() => { $("rNote").textContent = "Hors ligne : commande non envoyée."; });
     rRender();
   }
   function rCmd(o, label) { $("rNote").textContent = "Envoyé : " + label + "…"; rPost(o); }
