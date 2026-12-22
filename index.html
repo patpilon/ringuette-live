@@ -283,12 +283,15 @@
           <button data-q="1080">1080p</button>
         </div>
         <p class="hint">Changeable seulement quand rien n'est en cours.</p>
+        <div class="toggle"><span>Afficher le pointage sur la vidéo</span><label class="switch"><input type="checkbox" data-set="overlay"><span></span></label></div>
         <div class="toggle"><span>Garder une copie sur le téléphone</span><label class="switch"><input type="checkbox" data-set="record"><span></span></label></div>
+        <div class="toggle"><span>Copie en 2048×1152 (HD 1080p sur YouTube, moins de chaleur)</span><label class="switch"><input type="checkbox" data-set="rec1080" data-idle><span></span></label></div>
+        <div class="toggle"><span>Écran noir automatique pendant qu'on filme</span><label class="switch"><input type="checkbox" data-set="autoDim"><span></span></label></div>
         <div class="toggle"><span>Direct public (sinon non répertorié)</span><label class="switch"><input type="checkbox" data-set="ytPublic"><span></span></label></div>
         <div class="toggle"><span>Conçu pour les enfants (coupe les notifications aux abonnés)</span><label class="switch"><input type="checkbox" data-set="ytKids"><span></span></label></div>
         <div class="toggle"><span>Créer le direct YouTube automatiquement</span><label class="switch"><input type="checkbox" data-set="ytAuto"><span></span></label></div>
-        <div class="toggle"><span>Connexion sécurisée (RTMPS)</span><label class="switch"><input type="checkbox" data-set="rtmps"><span></span></label></div>
-        <div class="toggle"><span>60 images/s si la caméra le permet</span><label class="switch"><input type="checkbox" data-set="fps60"><span></span></label></div>
+        <div class="toggle"><span>Connexion sécurisée (RTMPS)</span><label class="switch"><input type="checkbox" data-set="rtmps" data-idle><span></span></label></div>
+        <div class="toggle"><span>60 images/s si la caméra le permet</span><label class="switch"><input type="checkbox" data-set="fps60" data-idle><span></span></label></div>
         <div class="toggle"><span>Suivre l'anneau (caméraman)</span><label class="switch"><input type="checkbox" data-set="ringTrack"><span></span></label></div>
         <p class="label" style="margin-top:10px">Image</p>
         <div class="seg seg2" id="rImgMode">
@@ -362,7 +365,11 @@
   const fmt = (ms) => { const t = Math.ceil(ms / 1000); return Math.floor(t / 60) + ":" + String(t % 60).padStart(2, "0"); };
 
   // ── Envoi vers ntfy (l'app écoute ce sujet) ──
-  let sendTimer = null, sending = false, again = false;
+  // Chaque changement porte un numéro ; tant que le dernier n'est pas rendu au relais, on réessaie (un
+  // seul minuteur) et on n'accepte pas le pointage gardé par le relais (il effacerait le but en attente).
+  let sendTimer = null, sending = false, changeNo = 0, sentNo = 0;
+  const unsent = () => changeNo !== sentNo;
+  function schedule(delay) { clearTimeout(sendTimer); sendTimer = setTimeout(send, delay); }
   function snapshot() {
     return {
       v: 1, src: SRC, ts: Date.now(), show: s.show, period: s.period, screen: s.screen || "", ours: s.ours || "",
@@ -372,35 +379,40 @@
   }
   function queueSend(delay = 250) {
     store.set("ringuette:" + topic, { ...s, clock: { ...s.clock, running: false, remainingMs: Math.round(remaining()) } });
-    clearTimeout(sendTimer);
-    sendTimer = setTimeout(send, delay);
+    changeNo++;
+    schedule(delay);
     net("Envoi…", "");
   }
   async function send() {
-    if (sending) { again = true; return; }
+    if (sending) return;      // l'envoi en cours en relancera un autre en finissant
     sending = true;
+    const no = changeNo;
+    let wait = 250;
     const body = JSON.stringify(snapshot());
     try {
       // Plus de repli « no-cors » : il ne dit jamais si le message est passé (« ✓ Envoyé » trompeur).
-      const res = await fetch(POST_URL + "/" + topic, { method: "POST", body, signal: AbortSignal.timeout(20000) });
-      if (res.status === 429) { net("Trop rapide — réessai…", "warn"); setTimeout(send, 5000); }
-      else if (res.status === 403) { net("Refusé par le serveur (403) — réessai…", "err"); setTimeout(send, 10000); }
-      else if (!res.ok) { net("Erreur " + res.status + " — réessai…", "err"); setTimeout(send, 3000); }
-      else net("✓ Envoyé", "ok");
+      const res = await fetch(POST_URL + "/" + topic, { method: "POST", body, signal: AbortSignal.timeout(10000) });
+      if (res.status === 429) { net("Trop rapide — réessai…", "warn"); wait = 5000; }
+      else if (res.status === 403) { net("Refusé par le serveur (403) — réessai…", "err"); wait = 10000; }
+      else if (!res.ok) { net("Erreur " + res.status + " — réessai…", "err"); wait = 3000; }
+      else { sentNo = no; if (!unsent()) net("✓ Envoyé", "ok"); }
     } catch (e) {
       net("Hors ligne — réessai…", "err");
-      setTimeout(send, 3000);
+      wait = 3000;
     } finally {
       sending = false;
-      if (again) { again = false; send(); }
+      if (unsent()) schedule(wait);
     }
   }
+  // Réseau revenu, ou retour sur la page (le téléphone endort les minuteurs) : envoyer tout de suite
+  window.addEventListener("online", () => { if (unsent()) schedule(0); });
   function net(text, cls) { const p = $("net"); p.textContent = text; p.className = "pill " + cls; }
 
   // ── Réception (autre marqueur sur le même lien, ou rechargement de la page) ──
   function applyRemote(msg) {
     let o; try { o = JSON.parse(msg); } catch { return; }
     if (!o || o.src === SRC || !o.home || !o.away) return;
+    if (unsent()) return;     // un changement d'ici n'est pas encore parti : c'est lui qui compte
     s.home = { name: o.home.name || "Locaux", color: o.home.color || "#1E88E5", score: o.home.score | 0 };
     s.away = { name: o.away.name || "Visiteurs", color: o.away.color || "#E53935", score: o.away.score | 0 };
     s.period = o.period || s.period;
@@ -423,8 +435,14 @@
       if (last && last.message) applyRemote(last.message);
       net("Relié", "ok");
     } catch { net("Relié (lecture limitée)", "warn"); }
+    listen();
+  }
+  // Écoute des changements d'un autre marqueur ; rouverte au retour sur la page si le navigateur l'a fermée
+  let es = null;
+  function listen() {
+    if (es && es.readyState !== 2) return;
     try {
-      const es = new EventSource(POST_URL + "/" + topic + "/sse");
+      es = new EventSource(POST_URL + "/" + topic + "/sse");
       es.onmessage = (ev) => { try { const m = JSON.parse(ev.data); if (m.event === "message") applyRemote(m.message); } catch {} };
     } catch {}
   }
@@ -550,7 +568,12 @@
   async function keepAwake() {
     try { if ("wakeLock" in navigator && !lock) { lock = await navigator.wakeLock.request("screen"); lock.addEventListener("release", () => lock = null); } } catch {}
   }
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && s.clock.running) keepAwake(); });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") return;
+    if (s.clock.running) keepAwake();
+    if (unsent()) schedule(0);
+    if (es) listen();
+  });
 
   render();
   setInterval(tick, 200);
@@ -567,6 +590,7 @@
   ];
   let rs = null, rAskedAt = 0, rEs = null, rLastAsk = 0, zPend = null, zTimer = 0;
   const rPending = {}, rTimers = {};           // réglages touchés, pas encore envoyés
+  const rWait = {};                            // réglages envoyés, pas encore confirmés par la caméra (8 s au plus)
 
   function rPost(o) {
     o.v = 1; o.src = SRC; o.ts = Date.now();
@@ -574,18 +598,32 @@
     rAskedAt = Date.now();
     fetch(POST_URL + "/" + CMD, { method: "POST", body, signal: AbortSignal.timeout(20000) })
       .then((r) => {
-        if (r.status === 429) $("rNote").textContent = "Trop de messages aujourd'hui (limite de ntfy.sh) : réessaie plus tard.";
+        if (r.status === 429) $("rNote").textContent = "Relais occupé : réessaie dans quelques secondes.";
         else if (!r.ok) $("rNote").textContent = "Commande refusée par le serveur (erreur " + r.status + ").";
       })
       .catch(() => { $("rNote").textContent = "Hors ligne : commande non envoyée."; });
     rRender();
   }
-  function rCmd(o, label) { $("rNote").textContent = "Envoyé : " + label + "…"; rPost(o); }
+  function rCmd(o, label) {
+    $("rNote").textContent = "Envoyé : " + label + "…";
+    // Montrer tout de suite le nouveau choix (avant, l'interrupteur revenait en arrière 1 à 3 secondes)
+    if (o.cmd === "set" && o.value !== "next") rWait[o.key] = { v: o.value, until: Date.now() + 8000 };
+    rPost(o);
+  }
+  // Réglages de la caméra + ce qu'on vient de choisir
+  function rSet() {
+    if (!rs || !rs.set) return null;
+    const m = { ...rs.set };
+    for (const k in rWait) { if (Date.now() > rWait[k].until) delete rWait[k]; else if (m[k] !== undefined) m[k] = rWait[k].v; }
+    return m;
+  }
 
   function rApply(msg) {
     let o; try { o = JSON.parse(msg); } catch { return; }
     if (!o || !o.state) return;
     if (o.set) for (const k in rPending) o.set[k] = rPending[k];   // ne pas effacer ce qu'on touche
+    // Réponse à une commande (« note ») : la caméra a décidé, on montre son choix à elle
+    for (const k in rWait) if (o.note || (o.set && o.set[k] === rWait[k].v)) delete rWait[k];
     rs = o; rAskedAt = 0;
     if (o.note) $("rNote").textContent = "Caméra : " + o.note;
     rRender();
@@ -614,6 +652,7 @@
     $("rBox").hidden = !open;
     if (!open) return;
     const waiting = rAskedAt && Date.now() - rAskedAt > 8000;
+    const set = rSet();
     if (!rs) {
       $("rState").textContent = waiting ? "Pas de réponse de la caméra" : "En attente de la caméra…";
       $("rInfo").textContent = waiting ? "L'app est-elle ouverte, avec « Permettre de contrôler la caméra » coché (bouton 🥅 de l'app)?" : "";
@@ -627,6 +666,7 @@
       if (rs.battery) bits.push(rs.battery);
       bits.push("🔍 " + rs.zoom);
       if (rs.muted) bits.push("🔇 micro coupé");
+      if (set && set.overlay === false) bits.push("⚠ pointage CACHÉ sur la vidéo (voir ⚙ Réglages)");
       if (rs.ytBusy) bits.push("création du direct YouTube…");
       if (waiting) bits.push("⚠ pas de réponse à la dernière commande");
       else if (age > 60000) bits.push("(état d'il y a " + Math.round(age / 60000) + " min)");
@@ -645,15 +685,14 @@
     $("rArm").textContent = armShown ? rs.arm : "";
     $("rArmCal").disabled = !rs || !rs.armReady;
     $("rStationsBox").hidden = !armShown;
-    const stn = rs && rs.set && typeof rs.set.armStations === "number" ? rs.set.armStations : null;
+    const stn = set && typeof set.armStations === "number" ? set.armStations : null;
     [...$("rStations").children].forEach((b) => { b.classList.toggle("on", stn === +b.dataset.n); b.disabled = stn === null; });
     // v0.14.0 : arrêts libres (désactivé si l'app est plus vieille et n'envoie pas la valeur)
     // v0.15.0 : 3 choix (armMove) ; app 0.14.x : armFree seulement (pas de « suivi continu »)
-    const mv = rs && rs.set ? (typeof rs.set.armMove === "string" ? rs.set.armMove
-      : typeof rs.set.armFree === "boolean" ? (rs.set.armFree ? "free" : "fixed") : null) : null;
+    const mv = set ? (typeof set.armMove === "string" ? set.armMove
+      : typeof set.armFree === "boolean" ? (set.armFree ? "free" : "fixed") : null) : null;
     const hasMove = !!(rs && rs.set && typeof rs.set.armMove === "string");
     [...$("rFree").children].forEach((b) => { b.classList.toggle("on", mv === b.dataset.move); b.disabled = mv === null || (b.dataset.move === "sweep" && !hasMove) || (b.dataset.move === "wide" && !(rs.set && typeof rs.set.wideView === "number")); });
-    const set = rs && rs.set;
     // v0.14.1 : calibration à la main, vitesse, zoom selon la position
     const manual = !!rs && !!rs.armManual;
     $("rArmCal").textContent = manual ? "🔄 Noter le bout" : "🔄 Calibrer";
@@ -692,7 +731,7 @@
     $("rFlicker").disabled = !set || !set.antibanding;
     $("rImgReset").disabled = !set;
     [...$("rQuality").children].forEach((b) => { b.classList.toggle("on", !!set && set.quality === b.dataset.q); b.disabled = !set || active; });
-    document.querySelectorAll("[data-set]").forEach((c) => { if (set) c.checked = !!set[c.dataset.set]; c.disabled = !set; });
+    document.querySelectorAll("[data-set]").forEach((c) => { if (set) c.checked = !!set[c.dataset.set]; c.disabled = !set || set[c.dataset.set] === undefined || (active && c.dataset.idle !== undefined); });
     STEPS.forEach(([k]) => {
       const out = $("rv_" + k);
       if (!set) { out.textContent = "–"; return; }
